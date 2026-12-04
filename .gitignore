@@ -6,3 +6,5 @@ chroma_db_nv_e5/
 data/**/*.pdf
 data/**/*.md
 .ipynb_checkpoints/
+node_modules/
+dist/

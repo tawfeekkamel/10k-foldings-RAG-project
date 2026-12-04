@@ -1,0 +1,86 @@
+:root,
+[data-theme='light'] {
+  --bg-canvas: #faf9f6;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f3f1ec;
+  --bg-hover: #eceae3;
+  --bg-user-bubble: #f0eee8;
+  --bg-overlay: rgba(24, 24, 27, 0.28);
+
+  --border-hairline: #e6e3db;
+  --border-strong: #d4d0c5;
+  --border-focus: #0f766e;
+
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --text-muted: #71717a;
+  --text-inverse: #ffffff;
+
+  --accent: #0f766e;
+  --accent-hover: #115e59;
+  --accent-soft: #f0fdfa;
+  --accent-border: #99f6e4;
+  --accent-text: #0f766e;
+
+  --status-ok: #15803d;
+  --status-ok-soft: #f0fdf4;
+  --status-warn: #b45309;
+  --status-warn-soft: #fffbeb;
+  --status-err: #b91c1c;
+  --status-err-soft: #fef2f2;
+
+  --shadow-xs: 0 1px 2px rgba(24, 24, 27, 0.04);
+  --shadow-sm: 0 2px 8px rgba(24, 24, 27, 0.05);
+  --shadow-md: 0 12px 32px rgba(24, 24, 27, 0.08);
+  --shadow-drawer: -8px 0 32px rgba(24, 24, 27, 0.08);
+
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-full: 9999px;
+
+  --header-height: 56px;
+  --chat-max-width: 820px;
+  --drawer-width: 420px;
+  --transition: 150ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+[data-theme='dark'] {
+  --bg-canvas: #111315;
+  --bg-surface: #181b1f;
+  --bg-subtle: #20242a;
+  --bg-hover: #282d35;
+  --bg-user-bubble: #20242a;
+  --bg-overlay: rgba(0, 0, 0, 0.55);
+
+  --border-hairline: #282d35;
+  --border-strong: #383f4a;
+  --border-focus: #2dd4bf;
+
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  --text-inverse: #09090b;
+
+  --accent: #2dd4bf;
+  --accent-hover: #5eead4;
+  --accent-soft: rgba(45, 212, 191, 0.1);
+  --accent-border: rgba(45, 212, 191, 0.25);
+  --accent-text: #5eead4;
+
+  --status-ok: #4ade80;
+  --status-ok-soft: rgba(74, 222, 128, 0.12);
+  --status-warn: #fbbf24;
+  --status-warn-soft: rgba(251, 191, 36, 0.12);
+  --status-err: #f87171;
+  --status-err-soft: rgba(248, 113, 113, 0.12);
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.5);
+}

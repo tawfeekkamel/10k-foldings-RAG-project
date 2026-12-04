@@ -1,9 +1,14 @@
 import streamlit as st
 import os
+import json
 import shutil
 import requests
 import time
 import pandas as pd
+
+API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+APP_API_KEY = os.getenv("APP_API_KEY", "").strip()
+API_HEADERS = {"X-API-Key": APP_API_KEY} if APP_API_KEY else {}
 
 # Page Configuration
 st.set_page_config(
@@ -21,9 +26,9 @@ if "ingest_history" not in st.session_state:
 
 # Hybrid Search Defaults
 if "k_semantic" not in st.session_state:
-    st.session_state.k_semantic = 10
+    st.session_state.k_semantic = 25
 if "k_bm25" not in st.session_state:
-    st.session_state.k_bm25 = 10
+    st.session_state.k_bm25 = 25
 if "top_n" not in st.session_state:
     st.session_state.top_n = 5
 if "rrf_k" not in st.session_state:
@@ -31,15 +36,15 @@ if "rrf_k" not in st.session_state:
 if "use_rerank" not in st.session_state:
     st.session_state.use_rerank = True
 if "rerank_model" not in st.session_state:
-    st.session_state.rerank_model = "nvidia/llama-nemotron-rerank-vl-1b-v2"
+    st.session_state.rerank_model = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
 # LLM Provider Navigation Defaults
 if "llm_provider" not in st.session_state:
-    st.session_state.llm_provider = "NVIDIA"
+    st.session_state.llm_provider = "Google"
 if "nvidia_chat_model" not in st.session_state:
-    st.session_state.nvidia_chat_model = "meta/llama-3.3-70b-instruct"
+    st.session_state.nvidia_chat_model = "nvidia/nemotron-3.5-lightning-30b-a3b"
 if "google_chat_model" not in st.session_state:
-    st.session_state.google_chat_model = "gemini-2.5-flash"
+    st.session_state.google_chat_model = "gemma-4-26b-a4b-it"
 if "google_api_key" not in st.session_state:
     st.session_state.google_api_key = ""
 
@@ -169,19 +174,43 @@ with st.sidebar:
                             "year": str(year)
                         }
                         
-                        response = requests.post("http://127.0.0.1:8000/index", files=files, data=data)
+                        response = requests.post(
+                            f"{API_BASE_URL}/index",
+                            files=files,
+                            data=data,
+                            headers=API_HEADERS,
+                            timeout=60,
+                        )
                         
                         if response.status_code == 200:
-                            duration = time.perf_counter() - start_ingest
-                            st.session_state.ingest_history.append({
-                                "Document": uploaded_file.name,
-                                "Duration (s)": duration,
-                                "Company": company_to_use
-                            })
-                            status_container.update(label=f"✅ Ingestion Complete! ({duration:.2f}s)", state="complete", expanded=False)
-                            st.success(f"Successfully processed and indexed {uploaded_file.name} for {company_to_use} in {duration:.2f}s!")
-                            # Force refresh UI lists
-                            st.rerun()
+                            res_json = response.json()
+                            if res_json.get("status") == "duplicate":
+                                status_container.update(label="ℹ️ Already Indexed", state="complete", expanded=False)
+                                st.info(res_json.get("message", "Document is already indexed."))
+                            elif res_json.get("job_id"):
+                                job_id = res_json["job_id"]
+                                st.write(f"2. Ingestion queued (Job `{job_id[:8]}`). Polling status...")
+                                while True:
+                                    time.sleep(2)
+                                    jr = requests.get(f"{API_BASE_URL}/jobs/{job_id}", headers=API_HEADERS, timeout=15)
+                                    jr.raise_for_status()
+                                    job = jr.json()
+                                    if job["status"] == "completed":
+                                        duration = time.perf_counter() - start_ingest
+                                        st.session_state.ingest_history.append({
+                                            "Document": uploaded_file.name,
+                                            "Duration (s)": duration,
+                                            "Company": company_to_use
+                                        })
+                                        status_container.update(label=f"✅ Ingestion Complete! ({duration:.2f}s)", state="complete", expanded=False)
+                                        st.success(f"Indexed {job['chunks_created']} chunks for {company_to_use} in {duration:.2f}s!")
+                                        st.rerun()
+                                    elif job["status"] == "failed":
+                                        raise Exception(job.get("error") or "Background ingestion failed.")
+                            else:
+                                duration = time.perf_counter() - start_ingest
+                                status_container.update(label=f"✅ Ingestion Complete! ({duration:.2f}s)", state="complete", expanded=False)
+                                st.rerun()
                         else:
                             raise Exception(f"Server returned status code {response.status_code}: {response.text}")
                     except Exception as e:
@@ -192,7 +221,7 @@ with st.sidebar:
         st.markdown("---")
         st.subheader("📊 Database Status")
         try:
-            response = requests.get("http://127.0.0.1:8000/status")
+            response = requests.get(f"{API_BASE_URL}/status", headers=API_HEADERS, timeout=10)
             if response.status_code == 200:
                 status_data = response.json()
                 total_chunks = status_data.get("total_chunks", 0)
@@ -314,7 +343,7 @@ with st.sidebar:
         if st.session_state.llm_provider == "Google":
             st.selectbox(
                 "Gemini Model",
-                options=["gemini-2.5-flash", "gemma-4-26b-a4b-it", "gemma-4-31b-it"],
+                options=["gemma-4-26b-a4b-it", "gemma-4-31b-it"],
                 key="google_chat_model"
             )
             st.text_input(
@@ -326,7 +355,7 @@ with st.sidebar:
         else:
             st.selectbox(
                 "NVIDIA Chat Model",
-                options=["meta/llama-3.3-70b-instruct", "meta/llama-3.1-70b-instruct", "meta/llama-3.1-8b-instruct"],
+                options=["nvidia/nemotron-3.5-lightning-30b-a3b", "nvidia/nemotron-3-ultra-550b-a55b", "mistralai/mistral-large-4-1t-a52b"],
                 key="nvidia_chat_model"
             )
             
@@ -336,8 +365,8 @@ with st.sidebar:
         st.slider(
             "Semantic Candidates (k)",
             min_value=1,
-            max_value=20,
-            value=10,
+            max_value=50,
+            value=25,
             key="k_semantic",
             help="Number of chunks to retrieve using vector similarity search."
         )
@@ -345,8 +374,8 @@ with st.sidebar:
         st.slider(
             "BM25 Candidates (k)",
             min_value=1,
-            max_value=20,
-            value=10,
+            max_value=50,
+            value=25,
             key="k_bm25",
             help="Number of chunks to retrieve using keyword search."
         )
@@ -370,15 +399,15 @@ with st.sidebar:
         )
         
         st.checkbox(
-            "Enable NVIDIA Reranking",
+            "Enable Neural Reranking",
             value=True,
             key="use_rerank",
-            help="Use NVIDIA's Reranker API to re-order candidate documents."
+            help="Use a cross-encoder reranker to re-order candidate documents."
         )
         
         st.selectbox(
             "Reranker Model",
-            options=["nvidia/llama-nemotron-rerank-vl-1b-v2", "nvidia/llama-nemotron-rerank-1b-v2"],
+            options=["cross-encoder/ms-marco-MiniLM-L-6-v2", "nvidia/llama-nemotron-rerank-vl-1b-v2"],
             key="rerank_model",
             disabled=not st.session_state.use_rerank
         )
@@ -438,51 +467,61 @@ if user_query := st.chat_input("Ask a question about the financial filings (e.g.
             # Request LLM agent streaming
             def response_generator():
                 with requests.post(
-                    "http://127.0.0.1:8000/chat",
+                    f"{API_BASE_URL}/chat",
                     json=payload,
-                    stream=True
+                    headers=API_HEADERS,
+                    stream=True,
+                    timeout=300,
                 ) as r:
                     r.raise_for_status()
                     for chunk in r.iter_content(chunk_size=None, decode_unicode=True):
-                        yield chunk
+                        if chunk:
+                            yield chunk
             
-            # Reset current sources session key
+            # Reset current metadata session keys
             st.session_state.current_sources = []
+            st.session_state.current_retrieve_s = 0.0
             
-            # Filter stream to isolate text response and metadata
+            # Filter stream safely so multi-chunk __METADATA__ JSON is never truncated
             def filter_stream(chunks):
+                marker = "__METADATA__\n"
                 buffer = ""
+                in_metadata = False
+                meta_buffer = ""
+
                 for chunk in chunks:
+                    if in_metadata:
+                        meta_buffer += chunk
+                        continue
+
                     buffer += chunk
-                    if "__METADATA__" in buffer:
-                        parts = buffer.split("__METADATA__\n")
-                        yield parts[0]
-                        buffer = parts[1] if len(parts) > 1 else ""
-                        break
-                    else:
-                        if len(buffer) > 30:
-                            yield buffer[:-30]
-                            buffer = buffer[-30:]
-                
-                # Stream the final remainder
-                if buffer and "__METADATA__" not in buffer:
+                    if marker in buffer:
+                        text_part, rest = buffer.split(marker, 1)
+                        if text_part:
+                            yield text_part
+                        meta_buffer = rest
+                        buffer = ""
+                        in_metadata = True
+                    elif len(buffer) > len(marker):
+                        yield buffer[:-len(marker)]
+                        buffer = buffer[-len(marker):]
+
+                if not in_metadata and buffer:
                     yield buffer
-                elif "__METADATA__" in buffer:
-                    parts = buffer.split("__METADATA__\n")
-                    yield parts[0]
+
+                if meta_buffer.strip():
                     try:
-                        import json
-                        meta = json.loads(parts[1])
+                        meta = json.loads(meta_buffer.strip())
                         st.session_state.current_sources = meta.get("sources", [])
+                        st.session_state.current_retrieve_s = float(meta.get("retrieve_s", 0.0))
                     except Exception as e:
                         print(f"Error parsing metadata JSON: {e}")
                         
             # Write stream to UI
             full_response = st.write_stream(filter_stream(response_generator()))
-            chat_time = time.perf_counter() - start_chat
-            
-            retrieve_time = 0.0
-            total_time = chat_time
+            total_time = time.perf_counter() - start_chat
+            retrieve_time = st.session_state.current_retrieve_s
+            chat_time = max(0.0, total_time - retrieve_time)
             
             # Calculate metrics
             word_count = len(full_response.split())

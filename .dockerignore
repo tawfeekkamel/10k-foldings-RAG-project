@@ -1,0 +1,23 @@
+# Virtual environments & caches
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.ipynb_checkpoints/
+
+# Secrets (loaded at runtime via docker-compose env_file, NEVER baked into images)
+.env
+.env.*
+
+# Version control & local data/DB (mounted as volumes at runtime)
+.git/
+.gitignore
+chroma_db_nv_e5/
+data/
+
+# Frontend, Streamlit UI, notebooks & evaluation artifacts not needed in the backend image
+frontend/
+streamlit_app/
+evaluation/
+notebooks/
+GEMINI.md
