@@ -131,5 +131,21 @@ export interface PerformanceRecord {
   timestamp: number;
 }
 
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  created_at: number;
+  updated_at: number;
+  message_count: number;
+}
+
+export interface ConversationDetail {
+  id: string;
+  title: string;
+  created_at: number;
+  updated_at: number;
+  messages: ChatMessage[];
+}
+
 export type DrawerTab = 'knowledge' | 'performance' | 'config';
 export type ThemeMode = 'light' | 'dark';

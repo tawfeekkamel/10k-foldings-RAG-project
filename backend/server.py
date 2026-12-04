@@ -31,6 +31,15 @@ from backend.rag_pipeline import (
     extract_thinking_content,
     NVIDIA_API_KEY,
 )
+from backend.chat_store import (
+    init_db,
+    list_conversations,
+    create_conversation,
+    get_conversation,
+    rename_conversation,
+    delete_conversation,
+    add_message,
+)
 
 # Structured logging
 logging.basicConfig(
@@ -88,6 +97,7 @@ def stream_llm_with_retry(model, msgs):
 
 
 app = FastAPI(title="Financial 10-K RAG API", version="1.0.0")
+init_db()
 
 # CORS middleware
 _cors_env = os.getenv("CORS_ORIGINS", "*").strip()
@@ -137,6 +147,15 @@ class ChatRequest(BaseModel):
     model_name: str = "gemma-4-26b-a4b-it"
     google_api_key: str = ""
     history: List[Dict[str, str]] = []
+    conversation_id: Optional[str] = None
+
+
+class CreateConversationRequest(BaseModel):
+    title: str = "New Chat"
+
+
+class RenameConversationRequest(BaseModel):
+    title: str
 
 
 def _run_ingestion_job(job_id: str, file_path: str, sector: str, company: str, year: int, filename: str):
@@ -342,6 +361,48 @@ def retrieve_hybrid(req: RetrieveHybridRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.get("/conversations", dependencies=[Depends(verify_api_key)])
+def api_list_conversations():
+    """Returns all saved conversations ordered by most recently updated."""
+    return {"conversations": list_conversations()}
+
+
+@app.post("/conversations", dependencies=[Depends(verify_api_key)])
+def api_create_conversation(req: CreateConversationRequest):
+    """Creates a new empty conversation."""
+    return create_conversation(title=req.title)
+
+
+@app.get("/conversations/{conversation_id}", dependencies=[Depends(verify_api_key)])
+def api_get_conversation(conversation_id: str):
+    """Returns a single conversation along with all of its messages."""
+    conv = get_conversation(conversation_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail=f"Conversation '{conversation_id}' not found.")
+    return conv
+
+
+@app.patch("/conversations/{conversation_id}", dependencies=[Depends(verify_api_key)])
+def api_rename_conversation(conversation_id: str, req: RenameConversationRequest):
+    """Renames an existing conversation."""
+    clean_title = req.title.strip()
+    if not clean_title:
+        raise HTTPException(status_code=400, detail="Conversation title cannot be empty.")
+    updated = rename_conversation(conversation_id, clean_title)
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Conversation '{conversation_id}' not found.")
+    return updated
+
+
+@app.delete("/conversations/{conversation_id}", dependencies=[Depends(verify_api_key)])
+def api_delete_conversation(conversation_id: str):
+    """Deletes a conversation and all its messages."""
+    deleted = delete_conversation(conversation_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Conversation '{conversation_id}' not found.")
+    return {"status": "deleted", "id": conversation_id}
+
+
 @app.post("/chat", dependencies=[Depends(verify_api_key)])
 def chat_with_llm(req: ChatRequest):
     """
@@ -349,6 +410,10 @@ def chat_with_llm(req: ChatRequest):
     multiple times, streaming tool progress, final Markdown answer, and trailing `__METADATA__`.
     """
     try:
+        conv_id = (req.conversation_id or "").strip() or None
+        if conv_id:
+            add_message(conv_id, "user", req.query)
+
         def token_generator():
             req_start = time.perf_counter()
             retrieve_elapsed = 0.0
@@ -357,7 +422,10 @@ def chat_with_llm(req: ChatRequest):
                 from langchain_google_genai import ChatGoogleGenerativeAI
                 g_key = req.google_api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
                 if not g_key:
-                    yield "❌ *[Error: Google API Key is not configured. Please enter your API key in RAG Configuration.]*\n"
+                    err_msg = "Google API Key is not configured. Please enter your API key in RAG Configuration."
+                    if conv_id:
+                        add_message(conv_id, "assistant", "", error=err_msg)
+                    yield f"❌ *[Error: {err_msg}]*\n"
                     return
                 llm = ChatGoogleGenerativeAI(
                     model=req.model_name or "gemma-4-26b-a4b-it",
@@ -376,6 +444,8 @@ def chat_with_llm(req: ChatRequest):
             tool_call_log = []
             sources_lock = threading.Lock()
             captured_thinking_parts: List[str] = []
+            captured_answer_parts: List[str] = []
+            recorded_steps: List[Dict] = []
 
             @tool
             def search_financial_filings(query: str, company: str = "") -> str:
@@ -460,6 +530,7 @@ def chat_with_llm(req: ChatRequest):
                     text_delta = extract_text_content(chunk.content)
                     if text_delta:
                         turn_text_len += len(text_delta)
+                        captured_answer_parts.append(text_delta)
                         yield text_delta
                 return agg, turn_text_len
 
@@ -483,10 +554,20 @@ def chat_with_llm(req: ChatRequest):
                 tool_calls = getattr(agg_response, "tool_calls", None) or []
                 if tool_calls:
                     messages.append(agg_response)
+                    batch_steps = []
                     for tc in tool_calls:
                         search_q = tc["args"].get("query", req.query)
                         search_c = tc["args"].get("company", "")
                         label = f"{search_q} ({search_c})" if search_c else search_q
+                        step_entry: Dict = {
+                            "id": f"step-{len(recorded_steps) + 1}",
+                            "query": search_q,
+                            "status": "searching",
+                        }
+                        if search_c:
+                            step_entry["company"] = search_c
+                        recorded_steps.append(step_entry)
+                        batch_steps.append(step_entry)
                         yield f"\n🔍 *[LLM decided to search: '{label}']* \n"
 
                     def _exec_tc(tc):
@@ -504,11 +585,14 @@ def chat_with_llm(req: ChatRequest):
                     else:
                         tc_results = [_exec_tc(tool_calls[0])]
 
-                    for tc_id, tool_result, err in tc_results:
+                    for step_entry, (tc_id, tool_result, err) in zip(batch_steps, tc_results):
                         messages.append(ToolMessage(content=tool_result, tool_call_id=tc_id))
                         if err:
+                            step_entry["status"] = "failed"
+                            step_entry["detail"] = err
                             yield f"❌ *[Search failed: {err}]*\n\n"
                         else:
+                            step_entry["status"] = "completed"
                             yield "✅ *[Search completed. Tool processed results]*\n\n"
                 else:
                     reached_max = False
@@ -516,6 +600,11 @@ def chat_with_llm(req: ChatRequest):
                     break
 
             if reached_max:
+                recorded_steps.append({
+                    "id": f"step-{len(recorded_steps) + 1}",
+                    "query": "Agent reached maximum search iterations. Generating final answer",
+                    "status": "warning",
+                })
                 yield "\n\n⚠️ *[Agent reached maximum search iterations. Generating final answer]*\n\n"
                 messages.append(SystemMessage(content="You have reached the maximum iterations. Use your current context to answer the original query as best as possible."))
                 gen = _stream_turn(llm, messages)
@@ -567,10 +656,13 @@ def chat_with_llm(req: ChatRequest):
                     text_delta = extract_text_content(chunk.content)
                     if text_delta:
                         answer_emitted_chars += len(text_delta)
+                        captured_answer_parts.append(text_delta)
                         yield text_delta
 
             if answer_emitted_chars == 0 and captured_thinking_parts:
-                yield "".join(captured_thinking_parts).strip()
+                fallback_text = "".join(captured_thinking_parts).strip()
+                captured_answer_parts.append(fallback_text)
+                yield fallback_text
 
             total_elapsed = round(time.perf_counter() - req_start, 3)
             logger.info(
@@ -578,13 +670,28 @@ def chat_with_llm(req: ChatRequest):
                 req.llm_provider, req.model_name, len(tool_call_log), len(all_sources), retrieve_elapsed, total_elapsed,
             )
 
-            yield "\n\n__METADATA__\n"
-            yield json.dumps({
+            metadata_payload = {
                 "sources": all_sources,
                 "tool_calls": tool_call_log,
                 "retrieve_s": round(retrieve_elapsed, 3),
                 "total_s": total_elapsed,
-            })
+            }
+
+            if conv_id:
+                try:
+                    add_message(
+                        conv_id,
+                        "assistant",
+                        "".join(captured_answer_parts).lstrip(),
+                        thinking="".join(captured_thinking_parts).strip() or None,
+                        steps=recorded_steps or None,
+                        metadata=metadata_payload,
+                    )
+                except Exception as persist_err:
+                    logger.exception("Failed to persist assistant message for conversation %s: %s", conv_id, persist_err)
+
+            yield "\n\n__METADATA__\n"
+            yield json.dumps(metadata_payload)
 
         return StreamingResponse(token_generator(), media_type="text/plain")
     except Exception as e:

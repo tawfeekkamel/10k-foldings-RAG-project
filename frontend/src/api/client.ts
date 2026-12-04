@@ -1,5 +1,7 @@
 import type {
   AgentStep,
+  ConversationDetail,
+  ConversationSummary,
   HealthResponse,
   IndexResponse,
   JobStatus,
@@ -92,6 +94,76 @@ export async function getJobStatus(jobId: string, apiKey?: string): Promise<JobS
     throw new Error(await parseErrorDetail(res));
   }
   return res.json();
+}
+
+export async function listConversations(apiKey?: string): Promise<ConversationSummary[]> {
+  const res = await fetch(`${API_BASE_URL}/conversations`, {
+    method: 'GET',
+    headers: buildHeaders(apiKey),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorDetail(res));
+  }
+  const data = (await res.json()) as { conversations: ConversationSummary[] };
+  return data.conversations ?? [];
+}
+
+export async function createConversation(
+  title = 'New Chat',
+  apiKey?: string
+): Promise<ConversationSummary> {
+  const res = await fetch(`${API_BASE_URL}/conversations`, {
+    method: 'POST',
+    headers: buildHeaders(apiKey, true),
+    body: JSON.stringify({ title }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorDetail(res));
+  }
+  return res.json();
+}
+
+export async function getConversation(
+  conversationId: string,
+  apiKey?: string
+): Promise<ConversationDetail> {
+  const res = await fetch(`${API_BASE_URL}/conversations/${encodeURIComponent(conversationId)}`, {
+    method: 'GET',
+    headers: buildHeaders(apiKey),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorDetail(res));
+  }
+  return res.json();
+}
+
+export async function renameConversation(
+  conversationId: string,
+  title: string,
+  apiKey?: string
+): Promise<ConversationSummary> {
+  const res = await fetch(`${API_BASE_URL}/conversations/${encodeURIComponent(conversationId)}`, {
+    method: 'PATCH',
+    headers: buildHeaders(apiKey, true),
+    body: JSON.stringify({ title }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorDetail(res));
+  }
+  return res.json();
+}
+
+export async function deleteConversation(
+  conversationId: string,
+  apiKey?: string
+): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/conversations/${encodeURIComponent(conversationId)}`, {
+    method: 'DELETE',
+    headers: buildHeaders(apiKey),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorDetail(res));
+  }
 }
 
 /**
@@ -225,11 +297,12 @@ export async function streamChat(
     query: string;
     history: Array<{ role: 'user' | 'assistant'; content: string }>;
     config: RagConfig;
+    conversationId?: string;
     signal?: AbortSignal;
   },
   callbacks: StreamChatCallbacks
 ): Promise<{ steps: AgentStep[]; thinking: string; answer: string; metadata?: StreamMetadata }> {
-  const { query, history, config, signal } = params;
+  const { query, history, config, conversationId, signal } = params;
 
   const res = await fetch(`${API_BASE_URL}/chat`, {
     method: 'POST',
@@ -249,6 +322,7 @@ export async function streamChat(
       model_name: config.model_name,
       google_api_key: config.google_api_key,
       history,
+      conversation_id: conversationId ?? null,
     }),
   });
 

@@ -1,13 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { checkHealth, getStatus, streamChat } from './api/client';
+import {
+  checkHealth,
+  createConversation,
+  deleteConversation,
+  getConversation,
+  getStatus,
+  listConversations,
+  renameConversation,
+  streamChat,
+} from './api/client';
 import { ChatComposer } from './components/ChatComposer';
 import { ChatMessageItem } from './components/ChatMessageItem';
+import { ChatSidebar } from './components/ChatSidebar';
 import { EmptyState } from './components/EmptyState';
 import { Header } from './components/Header';
 import { SlideOverDrawer } from './components/SlideOverDrawer';
 import {
   DEFAULT_RAG_CONFIG,
   type ChatMessage,
+  type ConversationSummary,
   type DrawerTab,
   type PerformanceRecord,
   type RagConfig,
@@ -17,6 +28,8 @@ import {
 
 const CONFIG_STORAGE_KEY = 'folio_rag_config_v1';
 const THEME_STORAGE_KEY = 'folio_theme_v1';
+const ACTIVE_CONV_STORAGE_KEY = 'folio_active_conv_v1';
+const SIDEBAR_STORAGE_KEY = 'folio_sidebar_open_v1';
 
 function loadInitialConfig(): RagConfig {
   try {
@@ -45,9 +58,24 @@ function loadInitialTheme(): ThemeMode {
   return 'light';
 }
 
+function loadInitialSidebarOpen(): boolean {
+  try {
+    const saved = localStorage.getItem(SIDEBAR_STORAGE_KEY);
+    if (saved === 'true') return true;
+    if (saved === 'false') return false;
+  } catch {
+    // ignore
+  }
+  return typeof window !== 'undefined' ? window.innerWidth >= 960 : true;
+}
+
 export function App() {
   const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
   const [config, setConfig] = useState<RagConfig>(loadInitialConfig);
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [loadingConversations, setLoadingConversations] = useState(false);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(loadInitialSidebarOpen);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [perfHistory, setPerfHistory] = useState<PerformanceRecord[]>([]);
   const [input, setInput] = useState('');
@@ -128,6 +156,59 @@ export function App() {
     void fetchStatus();
   }, [fetchStatus]);
 
+  // Persist sidebar open/collapsed preference
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_STORAGE_KEY, String(sidebarOpen));
+    } catch {
+      // ignore
+    }
+  }, [sidebarOpen]);
+
+  // Fetch saved conversations list
+  const refreshConversations = useCallback(async (): Promise<ConversationSummary[]> => {
+    setLoadingConversations(true);
+    try {
+      const list = await listConversations(config.backend_api_key);
+      setConversations(list);
+      return list;
+    } catch {
+      return [];
+    } finally {
+      setLoadingConversations(false);
+    }
+  }, [config.backend_api_key]);
+
+  // Restore conversation list & last active conversation on mount / API key change
+  useEffect(() => {
+    let cancelled = false;
+    const initHistory = async () => {
+      const list = await refreshConversations();
+      if (cancelled) return;
+      let savedId: string | null = null;
+      try {
+        savedId = localStorage.getItem(ACTIVE_CONV_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+      if (savedId && list.some((c) => c.id === savedId)) {
+        try {
+          const detail = await getConversation(savedId, config.backend_api_key);
+          if (!cancelled) {
+            setActiveConversationId(detail.id);
+            setMessages(detail.messages);
+          }
+        } catch {
+          // ignore load error
+        }
+      }
+    };
+    void initHistory();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshConversations, config.backend_api_key]);
+
   // Gentle auto-scroll on new messages / streaming updates
   useEffect(() => {
     scrollAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -136,6 +217,23 @@ export function App() {
   const sendMessage = async (promptText?: string) => {
     const query = (promptText ?? input).trim();
     if (!query || isStreaming) return;
+
+    let convId = activeConversationId;
+    if (!convId) {
+      try {
+        const created = await createConversation(query.slice(0, 60), config.backend_api_key);
+        convId = created.id;
+        setActiveConversationId(created.id);
+        setConversations((prev) => [created, ...prev]);
+        try {
+          localStorage.setItem(ACTIVE_CONV_STORAGE_KEY, created.id);
+        } catch {
+          // ignore
+        }
+      } catch {
+        // Continue even if conversation creation fails (e.g. offline)
+      }
+    }
 
     const userMsg: ChatMessage = {
       id: `user-${Date.now()}`,
@@ -172,6 +270,7 @@ export function App() {
           query,
           history,
           config,
+          conversationId: convId ?? undefined,
           signal: controller.signal,
         },
         {
@@ -238,6 +337,7 @@ export function App() {
     } finally {
       abortRef.current = null;
       setIsStreaming(false);
+      void refreshConversations();
     }
   };
 
@@ -247,9 +347,49 @@ export function App() {
 
   const handleNewChat = () => {
     abortRef.current?.abort();
+    setActiveConversationId(null);
     setMessages([]);
     setInput('');
     setIsStreaming(false);
+    try {
+      localStorage.removeItem(ACTIVE_CONV_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSelectConversation = async (id: string) => {
+    if (id === activeConversationId && messages.length > 0) return;
+    abortRef.current?.abort();
+    setIsStreaming(false);
+    setActiveConversationId(id);
+    try {
+      localStorage.setItem(ACTIVE_CONV_STORAGE_KEY, id);
+    } catch {
+      // ignore
+    }
+    try {
+      const detail = await getConversation(id, config.backend_api_key);
+      setMessages(detail.messages);
+    } catch {
+      setMessages([]);
+    }
+    if (typeof window !== 'undefined' && window.innerWidth < 840) {
+      setSidebarOpen(false);
+    }
+  };
+
+  const handleRenameConversation = async (id: string, title: string) => {
+    const updated = await renameConversation(id, title, config.backend_api_key);
+    setConversations((prev) => prev.map((c) => (c.id === id ? updated : c)));
+  };
+
+  const handleDeleteConversation = async (id: string) => {
+    await deleteConversation(id, config.backend_api_key);
+    setConversations((prev) => prev.filter((c) => c.id !== id));
+    if (activeConversationId === id) {
+      handleNewChat();
+    }
   };
 
   const handleOpenDrawer = (tab: DrawerTab) => {
@@ -267,41 +407,57 @@ export function App() {
         healthState={healthState}
         apiVersion={apiVersion}
         status={status}
+        sidebarOpen={sidebarOpen}
         drawerOpen={drawerOpen}
         drawerTab={drawerTab}
         theme={theme}
         hasMessages={messages.length > 0}
+        onToggleSidebar={() => setSidebarOpen((o) => !o)}
         onOpenDrawer={handleOpenDrawer}
         onNewChat={handleNewChat}
         onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
       />
 
-      <main className="chat-main">
-        <div className="chat-scroll">
-          <div className="chat-column">
-            {messages.length === 0 ? (
-              <EmptyState status={status} onSelectPrompt={(q) => void sendMessage(q)} />
-            ) : (
-              <div className="message-list">
-                {messages.map((msg) => (
-                  <ChatMessageItem key={msg.id} message={msg} />
-                ))}
-              </div>
-            )}
-            <div ref={scrollAnchorRef} />
-          </div>
-        </div>
-
-        <ChatComposer
-          value={input}
-          onChange={setInput}
-          onSubmit={() => void sendMessage()}
-          onStop={handleStop}
-          isStreaming={isStreaming}
-          config={config}
-          onOpenConfig={() => handleOpenDrawer('config')}
+      <div className="app-body">
+        <ChatSidebar
+          open={sidebarOpen}
+          conversations={conversations}
+          activeId={activeConversationId}
+          loading={loadingConversations}
+          onSelect={(id) => void handleSelectConversation(id)}
+          onNewChat={handleNewChat}
+          onRename={handleRenameConversation}
+          onDelete={handleDeleteConversation}
+          onClose={() => setSidebarOpen(false)}
         />
-      </main>
+
+        <main className="chat-main">
+          <div className="chat-scroll">
+            <div className="chat-column">
+              {messages.length === 0 ? (
+                <EmptyState status={status} onSelectPrompt={(q) => void sendMessage(q)} />
+              ) : (
+                <div className="message-list">
+                  {messages.map((msg) => (
+                    <ChatMessageItem key={msg.id} message={msg} />
+                  ))}
+                </div>
+              )}
+              <div ref={scrollAnchorRef} />
+            </div>
+          </div>
+
+          <ChatComposer
+            value={input}
+            onChange={setInput}
+            onSubmit={() => void sendMessage()}
+            onStop={handleStop}
+            isStreaming={isStreaming}
+            config={config}
+            onOpenConfig={() => handleOpenDrawer('config')}
+          />
+        </main>
+      </div>
 
       <SlideOverDrawer
         open={drawerOpen}

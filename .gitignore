@@ -5,6 +5,7 @@ __pycache__/
 chroma_db_nv_e5/
 data/**/*.pdf
 data/**/*.md
+data/*.db*
 .ipynb_checkpoints/
 node_modules/
 dist/

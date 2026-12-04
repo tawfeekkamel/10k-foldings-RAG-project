@@ -3,6 +3,7 @@ import {
   BookOpen,
   Database,
   Moon,
+  PanelLeft,
   Plus,
   SlidersHorizontal,
   Sun,
@@ -13,10 +14,12 @@ interface HeaderProps {
   healthState: 'ok' | 'checking' | 'offline';
   apiVersion?: string;
   status: StatusResponse | null;
+  sidebarOpen: boolean;
   drawerOpen: boolean;
   drawerTab: DrawerTab;
   theme: ThemeMode;
   hasMessages: boolean;
+  onToggleSidebar: () => void;
   onOpenDrawer: (tab: DrawerTab) => void;
   onNewChat: () => void;
   onToggleTheme: () => void;
@@ -26,10 +29,12 @@ export function Header({
   healthState,
   apiVersion,
   status,
+  sidebarOpen,
   drawerOpen,
   drawerTab,
   theme,
   hasMessages,
+  onToggleSidebar,
   onOpenDrawer,
   onNewChat,
   onToggleTheme,
@@ -49,6 +54,16 @@ export function Header({
   return (
     <header className="top-header">
       <div className="header-left">
+        <button
+          type="button"
+          className={`icon-btn square ${sidebarOpen ? 'active' : ''}`}
+          onClick={onToggleSidebar}
+          title={sidebarOpen ? 'Hide chat history' : 'Show chat history'}
+          aria-label={sidebarOpen ? 'Hide chat history' : 'Show chat history'}
+        >
+          <PanelLeft size={16} />
+        </button>
+
         <div className="brand">
           <div className="brand-mark" aria-hidden="true">
             <BookOpen size={15} strokeWidth={2} />

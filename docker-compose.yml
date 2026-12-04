@@ -10,6 +10,7 @@ services:
       - .env
     environment:
       - CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+      - CHAT_DB_PATH=/app/data/chat_history.db
     volumes:
       # Persist ChromaDB vector store and uploaded 10-K filings on the host
       - ./chroma_db_nv_e5:/app/chroma_db_nv_e5
